@@ -24,9 +24,16 @@ slot_center_y = 105;
 slot_bottom_z = 32;
 overlap = 0.02;
 // Begin the outer taper first so it covers the inner loft at the steps.
-roof_blend = 2;
+roof_blend = 1;
 
-function profile_point(p, x, inset) =
+// Mirror the board shape across its centerline. Keep roof vertices ordered
+// from low Y to high Y so the loft still connects to the same fan edges.
+function mirrored_profile(outline) =
+    [for (i = [len(outline) - 3 : -1 : -2])
+        let(p = outline[(i + len(outline)) % len(outline)])
+        [96.75 - p[0], p[1]]];
+
+function profile_point(p, x, inset, keep_connector_width = false) =
     let(
         y = slot_center_y + p[0] - 48.375,
         z = slot_bottom_z + 58.25 - p[1],
@@ -37,7 +44,8 @@ function profile_point(p, x, inset) =
         shift_y = fraction * (inset - left),
         shift_z = fraction * (inset - bottom)
     )
-    [x, y + shift_y * (right - y) / (right - left),
+    [x, y + (keep_connector_width && y > left + overlap && y < right - overlap
+             ? 0 : shift_y * (right - y) / (right - left)),
         z + shift_z * max(0, 1 - (z - bottom) / 15)];
 
 module profile_loft(first, last) {
@@ -51,34 +59,36 @@ module profile_loft(first, last) {
 }
 
 module board_profile(start, length, outline, inset = 0) {
-    profile_loft([for (p = outline) profile_point(p, start, inset)],
-                 [for (p = outline) profile_point(p, start + length, inset)]);
+    profile = mirrored_profile(outline);
+    profile_loft([for (p = profile) profile_point(p, start, inset, true)],
+                 [for (p = profile) profile_point(p, start + length, inset, true)]);
 }
 
 module transition(outline, inset, start) {
-    hull() {
-        board_profile(start, overlap, outline);
-        translate([duct_length - overlap, inset, inset])
-            cube([overlap, fan_size - 2 * inset, fan_size - 2 * inset]);
-    }
+    inlet = [for (p = mirrored_profile(outline))
+        profile_point(p, start, inset, true)];
+    profile_loft(inlet, fan_profile(len(outline), inset, duct_length));
 }
 
 module outer_shell() {
-    board_profile(0, straight_length, outer_profile);
+    board_profile(0, straight_length - roof_blend + overlap, outer_profile);
     transition(outer_profile, 0, straight_length - roof_blend);
 }
+
+function fan_profile(count, inset, x) =
+    [for (i = [0 : count - 1])
+        [x,
+         inset + (fan_size - 2 * inset) *
+             (i >= count - 2 ? count - 1 - i : i / (count - 3)),
+         i >= count - 2 ? inset : fan_size - inset]];
 
 module inner_transition() {
     // Loft corresponding points, preserving the stepped inlet instead of
     // convexifying it and leaving a shelf at the end of the straight duct.
-    count = len(inner_profile);
-    span = fan_size - 2 * fan_wall;
-    inlet = [for (p = inner_profile) profile_point(p, straight_length, fan_wall)];
+    inlet = [for (p = mirrored_profile(inner_profile))
+        profile_point(p, straight_length, fan_wall, true)];
     // Space the roof vertices along the fan edge so each step opens gradually.
-    outlet = [for (i = [0 : count - 1])
-        [duct_length + overlap,
-         fan_wall + span * (i >= count - 2 ? count - 1 - i : i / (count - 3)),
-         i >= count - 2 ? fan_wall : fan_size - fan_wall]];
+    outlet = fan_profile(len(inner_profile), fan_wall, duct_length + overlap);
     profile_loft(inlet, outlet);
 }
 
